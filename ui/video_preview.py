@@ -10,7 +10,9 @@ import queue
 from collections import OrderedDict
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageTk, ImageChops
 from app.theme import COLORS, FONTS, SPACING, RADIUS, IconRenderer, get_font_family
+from core.audio_controls import displayed_volume
 from core.font_catalog import resolve_cached_font_variant, resolve_font_family_name
+from core.media_session import MediaLoadGeneration
 from core.subtitle_renderer import SubtitleOverlayRenderer, build_render_params
 from core.subtitle_model import SubtitleStyle
 
@@ -236,6 +238,7 @@ vlc = None
 _HAS_MPV = None
 _HAS_VLC = None
 _VLC_ENV_READY = False
+_VLC_DLL_DIRECTORY_HANDLES = []
 _BACKEND_IMPORT_LOCK = threading.Lock()
 
 
@@ -267,19 +270,25 @@ def _prepare_vlc_environment():
         _VLC_ENV_READY = True
         return
 
+    local_app_data = os.environ.get("LOCALAPPDATA", "")
+    configured_vlc_dir = os.environ.get("SUBVELA_VLC_DIR", "")
     _vlc_base_candidates = [
+        configured_vlc_dir,
+        os.path.join(local_app_data, "SubVela", "runtime", "vlc"),
         r"C:\Program Files\VideoLAN\VLC",
         r"C:\Program Files (x86)\VideoLAN\VLC",
     ]
     for _base in _vlc_base_candidates:
-        if os.path.isdir(_base):
+        if _base and os.path.isfile(os.path.join(_base, "libvlc.dll")):
             try:
-                os.add_dll_directory(_base)
+                _VLC_DLL_DIRECTORY_HANDLES.append(os.add_dll_directory(_base))
             except Exception:
                 pass
             plugins_dir = os.path.join(_base, "plugins")
             if os.path.isdir(plugins_dir):
                 os.environ.setdefault("VLC_PLUGIN_PATH", plugins_dir)
+                os.environ.setdefault("PYTHON_VLC_MODULE_PATH", plugins_dir)
+            os.environ.setdefault("PYTHON_VLC_LIB_PATH", os.path.join(_base, "libvlc.dll"))
             break
     _VLC_ENV_READY = True
 
@@ -327,14 +336,18 @@ class VideoPreview(ctk.CTkFrame):
         # Common playback state
         self._is_playing = False
         self._suppress_scrub_callback = False
+        self._suppress_volume_callback = False
         self._is_muted = False
         self._volume = 80
+        self._volume_before_mute = self._volume
 
         # Decide which backend to use
         self._use_mpv = _load_mpv_module()
         self._has_vlc = False
         self._mpv_player = None
         self._mpv_overlay = None
+        self._mpv_load_state = MediaLoadGeneration()
+        self._mpv_post_load_after_id = None
 
         # --------------- fallback (OpenCV/VLC) state ---------------
         self._photo = None            # prevent GC for fallback canvas
@@ -482,10 +495,10 @@ class VideoPreview(ctk.CTkFrame):
             scrubber_frame,
             text="",
             image=self._volume_icon,
-            width=34, height=30,
-            fg_color=COLORS["button_secondary"],
+            width=30, height=30,
+            fg_color="transparent",
             hover_color=COLORS["button_secondary_hover"],
-            corner_radius=RADIUS["md"],
+            corner_radius=RADIUS["pill"],
             command=self._toggle_mute,
             cursor="hand2",
         )
@@ -506,13 +519,21 @@ class VideoPreview(ctk.CTkFrame):
         self.volume_slider.grid(row=0, column=5, padx=(0, SPACING["sm"]))
         self.volume_slider.set(self._volume)
 
+        self.volume_value_label = ctk.CTkLabel(
+            scrubber_frame,
+            text=f"{self._volume}%",
+            font=ctk.CTkFont(family=FONTS["caption"][0], size=FONTS["caption"][1]),
+            text_color=COLORS["text_secondary"],
+            width=36,
+        )
+        self.volume_value_label.grid(row=0, column=6, padx=(0, SPACING["sm"]))
+
         # Volume controls disabled only when neither mpv nor VLC is present.
         if not self._use_mpv:
             self._has_vlc = _load_vlc_module()
 
         if not self._use_mpv and not self._has_vlc:
-            self.mute_btn.configure(state="disabled")
-            self.volume_slider.configure(state="disabled")
+            self._set_audio_controls_available(False)
 
         # State listener
         self.state.add_listener(self._on_state_change)
@@ -542,11 +563,13 @@ class VideoPreview(ctk.CTkFrame):
                 osc=False,
                 input_default_bindings=False,
                 input_vo_keyboard=False,
+                aid="auto",
                 sid=False,
             )
             player.volume = self._volume
             player.mute = self._is_muted
             self._mpv_player = player
+            self._set_audio_controls_available(True)
             # Use mpv's native image overlay for subtitle rendering.
             # This gives true per-pixel alpha compositing on the GPU,
             # so effects like glow with soft edges render correctly
@@ -578,6 +601,10 @@ class VideoPreview(ctk.CTkFrame):
             )
             self.canvas.grid(row=0, column=0, sticky="nsew")
             self.canvas.bind("<Configure>", self._on_resize)
+            self._has_vlc = _load_vlc_module()
+            self._set_audio_controls_available(self._has_vlc)
+            if self.state.video_path and self._has_vlc:
+                self._setup_audio_player(self.state.video_path)
             self._show_placeholder()
 
     # =========================================================================
@@ -593,6 +620,7 @@ class VideoPreview(ctk.CTkFrame):
             "highlight_active_marker", "highlight_history_on", "bounce_trail_count", "bounce_min_chars",
             "sweep_entry_style", "sweep_history_dim", "subtitles_edited", "text_width_percent",
             "text_width_release", "position_swap",
+            "subtitle_display_mode",
         ):
             return
 
@@ -608,7 +636,7 @@ class VideoPreview(ctk.CTkFrame):
             else:
                 self._setup_audio_player(self.state.video_path)
 
-        if field in ("style", "karaoke_mode", "animation_style", "translation_animation_style", "bilingual", "subtitles_edited", "position_swap"):
+        if field in ("style", "karaoke_mode", "animation_style", "translation_animation_style", "bilingual", "subtitles_edited", "position_swap", "subtitle_display_mode"):
             if not self._use_mpv:
                 self._scaled_frame_cache.clear()
             # Force subtitle overlay redraw on next tick
@@ -658,23 +686,57 @@ class VideoPreview(ctk.CTkFrame):
         """Load a new file into mpv."""
         if self._mpv_player is None or not path:
             return
+        generation = self._mpv_load_state.begin(path)
+        if self._mpv_post_load_after_id is not None:
+            try:
+                self.after_cancel(self._mpv_post_load_after_id)
+            except Exception:
+                pass
+            self._mpv_post_load_after_id = None
         try:
-            self._mpv_player.loadfile(path)
-            # After file loads pause at start
-            self.after(300, self._mpv_post_load)
+            self._mpv_player.pause = True
+            self._mpv_player.command("stop")
+            self._mpv_player.command("loadfile", path, "replace")
+            self._mpv_post_load_after_id = self.after(
+                100,
+                lambda: self._mpv_post_load(generation, path, 0),
+            )
         except Exception:
             pass
 
-    def _mpv_post_load(self):
-        """Called ~300 ms after loadfile to ensure we are paused at the beginning."""
-        if self._mpv_player is None:
+    def _mpv_post_load(self, generation: int, path: str, attempt: int):
+        """Wait for the requested file, ignoring callbacks from older loads."""
+        self._mpv_post_load_after_id = None
+        if self._mpv_player is None or not self._mpv_load_state.is_current(generation):
             return
+        try:
+            loaded_path = self._mpv_player.path
+        except Exception:
+            loaded_path = None
+
+        if not self._mpv_load_state.is_current(generation, loaded_path):
+            if attempt < 40:
+                self._mpv_post_load_after_id = self.after(
+                    100,
+                    lambda: self._mpv_post_load(generation, path, attempt + 1),
+                )
+            return
+
         try:
             self._mpv_player.pause = True
             self._mpv_player.seek(0, reference="absolute", precision="exact")
+            self._mpv_player.volume = self._volume
+            self._mpv_player.mute = self._is_muted
         except Exception:
             pass
         self.state.set_preview_time(0)
+        self._suppress_scrub_callback = True
+        try:
+            self.scrubber.set(0)
+        finally:
+            self._suppress_scrub_callback = False
+        self.time_label.configure(text="00:00")
+        self.duration_label.configure(text=self._fmt(self.state.video_info.get("duration", 0)))
 
     def _mpv_seek(self, seconds: float):
         """Seek mpv to an absolute position."""
@@ -953,26 +1015,33 @@ class VideoPreview(ctk.CTkFrame):
 
     def _toggle_mute(self):
         self._is_muted = not self._is_muted
-        self.mute_btn.configure(image=self._mute_icon if self._is_muted else self._volume_icon)
+        if self._is_muted:
+            if self._volume > 0:
+                self._volume_before_mute = self._volume
+        elif self._volume == 0:
+            self._volume = max(1, self._volume_before_mute)
+        self._sync_volume_ui()
         if self._use_mpv and self._mpv_player is not None:
             try:
+                self._mpv_player.volume = self._volume
                 self._mpv_player.mute = self._is_muted
             except Exception:
                 pass
         elif self._audio_ready and self._vlc_player is not None:
             try:
+                self._vlc_player.audio_set_volume(self._volume)
                 self._vlc_player.audio_set_mute(self._is_muted)
             except Exception:
                 self._audio_ready = False
 
     def _on_volume_change(self, value):
+        if self._suppress_volume_callback:
+            return
         self._volume = int(value)
-        if self._volume == 0 and not self._is_muted:
-            self._is_muted = True
-            self.mute_btn.configure(image=self._mute_icon)
-        elif self._volume > 0 and self._is_muted:
-            self._is_muted = False
-            self.mute_btn.configure(image=self._volume_icon)
+        if self._volume > 0:
+            self._volume_before_mute = self._volume
+        self._is_muted = self._volume == 0
+        self._sync_volume_ui(update_slider=False)
 
         if self._use_mpv and self._mpv_player is not None:
             try:
@@ -986,6 +1055,26 @@ class VideoPreview(ctk.CTkFrame):
                 self._vlc_player.audio_set_mute(self._is_muted)
             except Exception:
                 self._audio_ready = False
+
+    def _sync_volume_ui(self, update_slider: bool = True):
+        visible_volume = displayed_volume(self._volume, self._is_muted)
+        self.mute_btn.configure(image=self._mute_icon if self._is_muted else self._volume_icon)
+        self.volume_value_label.configure(text=f"{visible_volume}%")
+        if update_slider:
+            self._suppress_volume_callback = True
+            try:
+                self.volume_slider.set(visible_volume)
+            finally:
+                self._suppress_volume_callback = False
+
+    def _set_audio_controls_available(self, available: bool):
+        state = "normal" if available else "disabled"
+        self.mute_btn.configure(state=state)
+        self.volume_slider.configure(state=state)
+        self.volume_value_label.configure(
+            text=f"{displayed_volume(self._volume, self._is_muted)}%" if available else "N/A",
+            text_color=COLORS["text_secondary"] if available else COLORS["text_muted"],
+        )
 
     # =========================================================================
     # Destroy / session reset
@@ -1007,7 +1096,7 @@ class VideoPreview(ctk.CTkFrame):
         # Cancel all pending after() callbacks
         for attr in (
             "_render_after_id", "_mpv_scrubber_after_id",
-            "_mpv_subtitle_after_id", "_play_after_id",
+            "_mpv_subtitle_after_id", "_play_after_id", "_mpv_post_load_after_id",
         ):
             after_id = getattr(self, attr, None)
             if after_id is not None:
@@ -1034,6 +1123,12 @@ class VideoPreview(ctk.CTkFrame):
 
     def _reset_video_session(self):
         self._pause_playback(update_button=True)
+        if self._mpv_post_load_after_id is not None:
+            try:
+                self.after_cancel(self._mpv_post_load_after_id)
+            except Exception:
+                pass
+            self._mpv_post_load_after_id = None
         if not self._use_mpv:
             self._release_capture()
             self._frame_cache.clear()
@@ -1245,6 +1340,7 @@ class VideoPreview(ctk.CTkFrame):
 
         if not self._has_vlc or not path:
             self._audio_ready = False
+            self._set_audio_controls_available(False)
             return
         try:
             self._release_audio_player()
@@ -1271,10 +1367,12 @@ class VideoPreview(ctk.CTkFrame):
             self._vlc_player.audio_set_volume(int(self._volume))
             self._vlc_player.audio_set_mute(self._is_muted)
             self._audio_ready = True
+            self._set_audio_controls_available(True)
         except Exception:
             self._audio_ready = False
             self._vlc_instance = None
             self._vlc_player = None
+            self._set_audio_controls_available(False)
 
     def _release_audio_player(self):
         if self._vlc_player is not None:

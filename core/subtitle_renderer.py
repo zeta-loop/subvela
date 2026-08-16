@@ -216,14 +216,20 @@ def build_render_params(
     safe_area_alpha: float = 0.0,
 ) -> dict:
     anim_settings = state.get_animation_settings_for_subtitle(sub)
+    display_mode = getattr(state, "subtitle_display_mode", "bilingual")
+    translation_only = display_mode == "translated"
     return {
         "video_path": state.video_path,
         "preview_time": current_time,
         "canvas_w": canvas_w,
         "canvas_h": canvas_h,
         "subtitle": sub,
-        "karaoke_mode": anim_settings.karaoke_mode,
-        "animation_style": anim_settings.animation_style,
+        "karaoke_mode": "off" if translation_only else anim_settings.karaoke_mode,
+        "animation_style": (
+            anim_settings.translation_animation_style
+            if translation_only
+            else anim_settings.animation_style
+        ),
         "translation_animation_style": anim_settings.translation_animation_style,
         "transition_duration": anim_settings.transition_duration,
         "karaoke_highlight_color": anim_settings.karaoke_highlight_color,
@@ -234,10 +240,16 @@ def build_render_params(
         "bounce_min_chars": anim_settings.bounce_min_chars,
         "sweep_entry_style": anim_settings.sweep_entry_style,
         "sweep_history_dim": anim_settings.sweep_history_dim,
-        "bilingual": state.bilingual,
+        "bilingual": bool(state.bilingual and display_mode == "bilingual"),
+        "subtitle_display_mode": display_mode,
+        "translation_only": translation_only,
         "secondary_style": state.get_secondary_style_for_subtitle(sub) if sub else state.secondary_style,
         "is_playing": is_playing,
-        "style": state.get_primary_style_for_subtitle(sub) if sub else state.primary_style,
+        "style": (
+            state.get_secondary_style_for_subtitle(sub) if sub else state.secondary_style
+        ) if translation_only else (
+            state.get_primary_style_for_subtitle(sub) if sub else state.primary_style
+        ),
         "safe_area_alpha": safe_area_alpha,
         "video_info": state.video_info,
         "position_swapped": getattr(state, "position_swapped", False),
@@ -523,7 +535,12 @@ class SubtitleOverlayRenderer:
         width, height = img.size
         primary_style = params["style"]
 
-        texts = [(sub.original_text, primary_style)]
+        primary_text = (
+            getattr(sub, "translated_text", "")
+            if params.get("translation_only")
+            else sub.original_text
+        )
+        texts = [(primary_text, primary_style)]
         if params["bilingual"] and getattr(sub, "translated_text", ""):
             texts.append((sub.translated_text, params["secondary_style"]))
 

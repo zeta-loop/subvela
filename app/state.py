@@ -26,6 +26,7 @@ class AppState:
 
     # Translation
     bilingual: bool = False
+    subtitle_display_mode: str = "bilingual"  # "original", "bilingual", "translated"
     target_language: str = "Japanese"
     source_language: str = "Auto Detect"
     translation_provider: str = "local_nllb"
@@ -130,6 +131,12 @@ class AppState:
     def set_bilingual(self, enabled: bool):
         self.bilingual = enabled
         self.notify("bilingual")
+
+    def set_subtitle_display_mode(self, mode: str):
+        if mode not in {"original", "bilingual", "translated"}:
+            return
+        self.subtitle_display_mode = mode
+        self.notify("subtitle_display_mode")
 
     def sync_bilingual_with_translations(self):
         has_translation = any((getattr(s, "translated_text", "") or "").strip() for s in self.subtitles)

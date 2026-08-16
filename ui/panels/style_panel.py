@@ -12,6 +12,240 @@ from core.presets import PresetManager
 from core.subtitle_model import SubtitleAnimation
 
 
+class ClickableComboBox(ctk.CTkComboBox):
+    """Combo box whose readonly field opens the menu like its arrow button."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.bind("<Button-1>", self._open_from_field, add="+")
+        self.bind("<Return>", self._open_from_keyboard, add="+")
+        self.bind("<space>", self._open_from_keyboard, add="+")
+        self._entry.configure(cursor="hand2")
+
+    def _open_from_field(self, _event=None):
+        self._clicked()
+
+    def _open_from_keyboard(self, _event=None):
+        self._clicked()
+        return "break"
+
+
+class ScrollableFontPicker(ctk.CTkFrame):
+    """Editable font field with a keyboard-friendly, scrollable popup list."""
+
+    def __init__(self, parent, variable, *, font, **kwargs):
+        super().__init__(parent, fg_color="transparent", **kwargs)
+        self.variable = variable
+        self._values = []
+        self._filtered_values = []
+        self._popup = None
+        self._listbox = None
+        self._variable_trace = self.variable.trace_add("write", self._on_variable_change)
+
+        self.grid_columnconfigure(0, weight=1)
+
+        self.entry = ctk.CTkEntry(
+            self,
+            textvariable=self.variable,
+            font=font,
+            fg_color=COLORS["entry_bg"],
+            border_color=COLORS["entry_border"],
+            corner_radius=RADIUS["sm"],
+            height=30,
+        )
+        self.entry.grid(row=0, column=0, sticky="ew")
+        self.entry.bind("<KeyRelease>", self._on_entry_key_release, add="+")
+        self.entry.bind("<Down>", self._open_from_keyboard, add="+")
+        self.entry.bind("<Escape>", lambda _event: self.close_popup(), add="+")
+
+        self.open_button = ctk.CTkButton(
+            self,
+            text="▾",
+            width=32,
+            height=30,
+            font=ctk.CTkFont(family=get_font_family(), size=12, weight="bold"),
+            fg_color=COLORS["accent"],
+            hover_color=COLORS["accent_hover"],
+            text_color=COLORS["button_text"],
+            corner_radius=RADIUS["sm"],
+            command=self.toggle_popup,
+            cursor="hand2",
+        )
+        self.open_button.grid(row=0, column=1, padx=(SPACING["xs"], 0))
+        self.bind("<Destroy>", self._on_destroy, add="+")
+
+    def set_values(self, values):
+        self._values = list(values)
+        self._refresh_listbox()
+
+    def toggle_popup(self):
+        if self._popup is not None and self._popup.winfo_exists():
+            self.close_popup()
+        else:
+            self.open_popup()
+
+    def open_popup(self, *, focus_list=True):
+        if self._popup is not None and self._popup.winfo_exists():
+            self._popup.lift()
+            return
+
+        self.update_idletasks()
+        popup = tk.Toplevel(self)
+        popup.withdraw()
+        popup.overrideredirect(True)
+        popup.transient(self.winfo_toplevel())
+        popup.attributes("-topmost", True)
+        popup.configure(bg=self._resolve_color(COLORS["bg_elevated"]))
+        popup.bind("<Escape>", lambda _event: self.close_popup())
+        popup.bind("<FocusOut>", self._on_popup_focus_out, add="+")
+        self._popup = popup
+
+        container = tk.Frame(
+            popup,
+            bg=self._resolve_color(COLORS["bg_elevated"]),
+            highlightbackground=self._resolve_color(COLORS["border_focus"]),
+            highlightthickness=1,
+            bd=0,
+        )
+        container.pack(fill="both", expand=True)
+
+        scrollbar = ctk.CTkScrollbar(
+            container,
+            orientation="vertical",
+            fg_color=COLORS["bg_elevated"],
+            button_color=COLORS["scrollbar"],
+            button_hover_color=COLORS["scrollbar_hover"],
+            width=14,
+        )
+        scrollbar.pack(side="right", fill="y")
+
+        self._listbox = tk.Listbox(
+            container,
+            activestyle="none",
+            bg=self._resolve_color(COLORS["bg_elevated"]),
+            fg=self._resolve_color(COLORS["text_primary"]),
+            selectbackground=self._resolve_color(COLORS["accent"]),
+            selectforeground=self._resolve_color(COLORS["button_text"]),
+            font=(get_font_family(), FONTS["small"][1]),
+            borderwidth=0,
+            highlightthickness=0,
+            exportselection=False,
+            yscrollcommand=scrollbar.set,
+        )
+        self._listbox.pack(side="left", fill="both", expand=True)
+        scrollbar.configure(command=self._listbox.yview)
+
+        self._listbox.bind("<ButtonRelease-1>", self._select_from_list, add="+")
+        self._listbox.bind("<Double-Button-1>", self._select_from_list, add="+")
+        self._listbox.bind("<Return>", self._select_from_list, add="+")
+        self._listbox.bind("<Escape>", lambda _event: self.close_popup(), add="+")
+
+        self._refresh_listbox(show_all=True)
+
+        popup_width = max(self.winfo_width(), 280)
+        popup_height = min(320, max(120, len(self._filtered_values) * 24 + 2))
+        x = self.winfo_rootx()
+        below_y = self.winfo_rooty() + self.winfo_height() + 2
+        screen_height = self.winfo_screenheight()
+        y = below_y if below_y + popup_height <= screen_height else max(0, self.winfo_rooty() - popup_height - 2)
+        popup.geometry(f"{popup_width}x{popup_height}+{x}+{y}")
+        popup.deiconify()
+        popup.lift()
+        if focus_list:
+            self._focus_current_value()
+        else:
+            self.entry.focus_set()
+
+    def close_popup(self):
+        popup = self._popup
+        self._popup = None
+        self._listbox = None
+        if popup is not None and popup.winfo_exists():
+            popup.destroy()
+
+    def _refresh_listbox(self, show_all=False):
+        if show_all:
+            filtered = self._values
+        else:
+            query = self.variable.get().strip().casefold()
+            filtered = [value for value in self._values if query in value.casefold()] if query else self._values
+        self._filtered_values = filtered
+
+        if self._listbox is None or not self._listbox.winfo_exists():
+            return
+        self._listbox.delete(0, "end")
+        for value in filtered:
+            self._listbox.insert("end", value)
+        if filtered:
+            self._listbox.selection_set(0)
+            self._listbox.activate(0)
+
+    def _focus_current_value(self):
+        if self._listbox is None or not self._filtered_values:
+            return
+        current = self.variable.get().casefold()
+        index = next(
+            (i for i, value in enumerate(self._filtered_values) if value.casefold() == current),
+            0,
+        )
+        self._listbox.selection_clear(0, "end")
+        self._listbox.selection_set(index)
+        self._listbox.activate(index)
+        self._listbox.see(index)
+        self._listbox.focus_set()
+
+    def _select_from_list(self, _event=None):
+        if self._listbox is None:
+            return "break"
+        selection = self._listbox.curselection()
+        if not selection:
+            return "break"
+        self.variable.set(self._listbox.get(selection[0]))
+        self.close_popup()
+        self.entry.focus_set()
+        self.entry.icursor("end")
+        return "break"
+
+    def _open_from_keyboard(self, _event):
+        self.open_popup()
+        self._focus_current_value()
+        return "break"
+
+    def _on_entry_key_release(self, event):
+        if event.keysym in {"Escape", "Return", "Up", "Down", "Left", "Right", "Tab"}:
+            return
+        if self._popup is None or not self._popup.winfo_exists():
+            self.open_popup(focus_list=False)
+        self._refresh_listbox()
+
+    def _on_variable_change(self, *_args):
+        if self._popup is not None and self._popup.winfo_exists():
+            self._refresh_listbox()
+
+    def _on_popup_focus_out(self, _event):
+        popup = self._popup
+        self.after(40, lambda: self._close_if_focus_left(popup))
+
+    def _close_if_focus_left(self, popup):
+        if popup is None or popup is not self._popup or not popup.winfo_exists():
+            return
+        focused = self.focus_get()
+        if focused is None or not str(focused).startswith(str(popup)):
+            self.close_popup()
+
+    def _on_destroy(self, event):
+        if event.widget is not self:
+            return
+        self.close_popup()
+        try:
+            self.variable.trace_remove("write", self._variable_trace)
+        except (tk.TclError, ValueError):
+            pass
+
+    def _resolve_color(self, color):
+        return self._apply_appearance_mode(color) if isinstance(color, (tuple, list)) else color
+
+
 class StylePanel(ctk.CTkFrame):
     def __init__(self, parent, state, **kwargs):
         super().__init__(parent, fg_color="transparent", **kwargs)
@@ -59,6 +293,47 @@ class StylePanel(ctk.CTkFrame):
         )
         self.scope_btn.grid(row=0, column=1, sticky="ew", padx=(0, SPACING["lg"]), pady=SPACING["md"])
 
+        self.display_mode_label = ctk.CTkLabel(
+            scope_frame, text="Subtitle Display",
+            font=ctk.CTkFont(family=ff, size=FONTS["body_bold"][1], weight="bold"),
+            text_color=COLORS["text_primary"],
+            anchor="w",
+        )
+        self.display_mode_label.grid(
+            row=1, column=0, sticky="w",
+            padx=(SPACING["lg"], SPACING["md"]), pady=(0, SPACING["md"]),
+        )
+
+        self._display_mode_map = {
+            "Original": "original",
+            "Bilingual": "bilingual",
+            "Translation only": "translated",
+        }
+        self._display_mode_reverse = {value: label for label, value in self._display_mode_map.items()}
+        self.display_mode_var = ctk.StringVar(
+            value=self._display_mode_reverse.get(state.subtitle_display_mode, "Bilingual")
+        )
+        self.display_mode_dropdown = ClickableComboBox(
+            scope_frame,
+            values=list(self._display_mode_map),
+            variable=self.display_mode_var,
+            font=ctk.CTkFont(family=ff, size=FONTS["small"][1]),
+            dropdown_font=ctk.CTkFont(family=ff, size=FONTS["small"][1]),
+            fg_color=COLORS["entry_bg"],
+            border_color=COLORS["entry_border"],
+            button_color=COLORS["accent"],
+            button_hover_color=COLORS["accent_hover"],
+            dropdown_fg_color=COLORS["bg_secondary"],
+            corner_radius=RADIUS["sm"],
+            height=36,
+            state="readonly",
+            command=self._on_display_mode_change,
+        )
+        self.display_mode_dropdown.grid(
+            row=1, column=1, sticky="ew",
+            padx=(0, SPACING["lg"]), pady=(0, SPACING["md"]),
+        )
+
         self.body_scroll = ctk.CTkScrollableFrame(
             self,
             fg_color="transparent",
@@ -84,7 +359,7 @@ class StylePanel(ctk.CTkFrame):
 
         preset_names = self.preset_manager.get_all_names()
         self.preset_var = ctk.StringVar(value="")
-        self.preset_dropdown = ctk.CTkComboBox(
+        self.preset_dropdown = ClickableComboBox(
             preset_frame, values=preset_names if preset_names else ["(none)"],
             variable=self.preset_var,
             font=ctk.CTkFont(family=ff, size=FONTS["body"][1]),
@@ -183,13 +458,16 @@ class StylePanel(ctk.CTkFrame):
         ).grid(row=0, column=0, padx=(SPACING["lg"], SPACING["md"]))
 
         self.entry_anim_var = ctk.StringVar(value=self._entry_anim_reverse.get(state.animation_style, "None"))
-        self.entry_anim_selector = ctk.CTkSegmentedButton(
+        self.entry_anim_selector = ClickableComboBox(
             self.normal_settings,
             values=["None", "Fade", "Pop", "Slide Up", "Typewriter"],
             variable=self.entry_anim_var,
             font=ctk.CTkFont(family=ff, size=FONTS["small"][1]),
-            selected_color=COLORS["accent"],
-            selected_hover_color=COLORS["accent_hover"],
+            dropdown_font=ctk.CTkFont(family=ff, size=FONTS["small"][1]),
+            fg_color=COLORS["entry_bg"], border_color=COLORS["entry_border"],
+            button_color=COLORS["accent"], button_hover_color=COLORS["accent_hover"],
+            dropdown_fg_color=COLORS["bg_secondary"],
+            corner_radius=RADIUS["sm"], height=30, state="readonly",
             command=self._on_entry_anim_change,
         )
         self.entry_anim_selector.grid(row=0, column=1, sticky="ew", padx=(0, SPACING["lg"]))
@@ -286,15 +564,22 @@ class StylePanel(ctk.CTkFrame):
         self.active_marker_var = ctk.StringVar(value={
             "color": "Color", "box": "Box", "color_box": "Color+Box",
         }.get(getattr(state, 'highlight_active_marker', 'color'), "Color"))
-        ctk.CTkSegmentedButton(
+        self.active_marker_selector = ClickableComboBox(
             self.highlight_settings,
             values=["Color", "Box", "Color+Box"],
             variable=self.active_marker_var,
             font=ctk.CTkFont(family=ff, size=FONTS["small"][1]),
-            selected_color=COLORS["accent"],
-            selected_hover_color=COLORS["accent_hover"],
+            dropdown_font=ctk.CTkFont(family=ff, size=FONTS["small"][1]),
+            fg_color=COLORS["entry_bg"], border_color=COLORS["entry_border"],
+            button_color=COLORS["accent"], button_hover_color=COLORS["accent_hover"],
+            dropdown_fg_color=COLORS["bg_secondary"],
+            corner_radius=RADIUS["sm"], height=30, state="readonly",
             command=self._on_active_marker_change,
-        ).grid(row=2, column=1, columnspan=2, sticky="ew", padx=(0, SPACING["lg"]), pady=(SPACING["xs"], SPACING["xs"]))
+        )
+        self.active_marker_selector.grid(
+            row=2, column=1, columnspan=2, sticky="ew",
+            padx=(0, SPACING["lg"]), pady=(SPACING["xs"], SPACING["xs"]),
+        )
 
         ctk.CTkLabel(
             self.highlight_settings, text="History:",
@@ -379,15 +664,19 @@ class StylePanel(ctk.CTkFrame):
                 getattr(state, 'sweep_entry_style', 'instant'), "Instant"
             )
         )
-        ctk.CTkSegmentedButton(
+        self.sweep_entry_selector = ClickableComboBox(
             self.sweep_settings,
             values=["Instant", "Fade", "Pop"],
             variable=self.sweep_entry_var,
             font=ctk.CTkFont(family=ff, size=FONTS["small"][1]),
-            selected_color=COLORS["accent"],
-            selected_hover_color=COLORS["accent_hover"],
+            dropdown_font=ctk.CTkFont(family=ff, size=FONTS["small"][1]),
+            fg_color=COLORS["entry_bg"], border_color=COLORS["entry_border"],
+            button_color=COLORS["accent"], button_hover_color=COLORS["accent_hover"],
+            dropdown_fg_color=COLORS["bg_secondary"],
+            corner_radius=RADIUS["sm"], height=30, state="readonly",
             command=self._on_sweep_entry_change,
-        ).grid(row=0, column=1, sticky="ew", padx=(0, SPACING["lg"]))
+        )
+        self.sweep_entry_selector.grid(row=0, column=1, sticky="ew", padx=(0, SPACING["lg"]))
 
         ctk.CTkLabel(
             self.sweep_settings, text="History Opacity:",
@@ -436,15 +725,22 @@ class StylePanel(ctk.CTkFrame):
         self.trans_anim_var = ctk.StringVar(
             value=self._trans_anim_rev.get(state.translation_animation_style, "None")
         )
-        ctk.CTkSegmentedButton(
+        self.trans_anim_selector = ClickableComboBox(
             self.trans_anim_card,
             values=["None", "Fade", "Pop", "Slide Up"],
             variable=self.trans_anim_var,
             font=ctk.CTkFont(family=ff, size=FONTS["small"][1]),
-            selected_color=COLORS["accent"],
-            selected_hover_color=COLORS["accent_hover"],
+            dropdown_font=ctk.CTkFont(family=ff, size=FONTS["small"][1]),
+            fg_color=COLORS["entry_bg"], border_color=COLORS["entry_border"],
+            button_color=COLORS["accent"], button_hover_color=COLORS["accent_hover"],
+            dropdown_fg_color=COLORS["bg_secondary"],
+            corner_radius=RADIUS["sm"], height=30, state="readonly",
             command=self._on_translation_anim_change,
-        ).grid(row=0, column=1, sticky="ew", padx=(0, SPACING["lg"]), pady=(SPACING["md"], SPACING["sm"]))
+        )
+        self.trans_anim_selector.grid(
+            row=0, column=1, sticky="ew",
+            padx=(0, SPACING["lg"]), pady=(SPACING["md"], SPACING["sm"]),
+        )
 
         # Hidden until translation exists
         self.trans_anim_card.grid_remove()
@@ -678,6 +974,14 @@ class StylePanel(ctk.CTkFrame):
             self._refresh_scope_display()
             self._apply_animation_controls_from_scope()
 
+        if field == "subtitle_display_mode":
+            self.display_mode_var.set(
+                self._display_mode_reverse.get(self.state.subtitle_display_mode, "Bilingual")
+            )
+
+    def _on_display_mode_change(self, value):
+        self.state.set_subtitle_display_mode(self._display_mode_map.get(value, "bilingual"))
+
     def _on_scope_change(self, value):
         if value == "This Line":
             if self.state.selected_subtitle_index < 0:
@@ -812,6 +1116,7 @@ class StylePanel(ctk.CTkFrame):
 
 
     def _update_secondary_visibility(self):
+        self._update_display_mode_visibility()
         self._update_translation_animation_visibility()
 
         if self.state.bilingual:
@@ -835,6 +1140,24 @@ class StylePanel(ctk.CTkFrame):
             self.secondary_controls.show_bilingual_spacer(False)
             self.primary_controls.grid(row=3, column=0, columnspan=2, sticky="nsew", padx=0)
             self.secondary_controls.grid_remove()
+
+    def _update_display_mode_visibility(self):
+        has_translation = any(
+            (getattr(subtitle, "translated_text", "") or "").strip()
+            for subtitle in self.state.subtitles
+        )
+        if has_translation:
+            self.display_mode_label.grid(
+                row=1, column=0, sticky="w",
+                padx=(SPACING["lg"], SPACING["md"]), pady=(0, SPACING["md"]),
+            )
+            self.display_mode_dropdown.grid(
+                row=1, column=1, sticky="ew",
+                padx=(0, SPACING["lg"]), pady=(0, SPACING["md"]),
+            )
+        else:
+            self.display_mode_label.grid_remove()
+            self.display_mode_dropdown.grid_remove()
 
 class StyleColumn(ctk.CTkFrame):
     def __init__(self, parent, state, style_key, title, **kwargs):
@@ -877,13 +1200,10 @@ class StyleColumn(ctk.CTkFrame):
         font_row.grid(row=row, column=0, sticky="ew", padx=SPACING["lg"], pady=(0, SPACING["sm"]))
         font_row.grid_columnconfigure(0, weight=1)
 
-        self.font_dropdown = ctk.CTkComboBox(
-            font_row, values=[], variable=self.font_var,
+        self.font_dropdown = ScrollableFontPicker(
+            font_row,
+            variable=self.font_var,
             font=ctk.CTkFont(family=ff, size=FONTS["small"][1]),
-            fg_color=COLORS["entry_bg"], border_color=COLORS["entry_border"],
-            button_color=COLORS["accent"], button_hover_color=COLORS["accent_hover"],
-            dropdown_fg_color=COLORS["bg_secondary"],
-            corner_radius=RADIUS["sm"], height=30,
         )
         self.font_dropdown.grid(row=0, column=0, sticky="ew", padx=(0, SPACING["xs"]))
 
@@ -1719,7 +2039,7 @@ class StyleColumn(ctk.CTkFrame):
             self._font_label_to_family = {value: value for value in values}
             self._font_family_to_label = {value.casefold(): value for value in values}
 
-        self.font_dropdown.configure(values=values or [self.font_var.get() or "Arial"])
+        self.font_dropdown.set_values(values or [self.font_var.get() or "Arial"])
 
     def _display_label_for_family(self, family: str) -> str:
         resolved = resolve_font_family_name(family)

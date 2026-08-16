@@ -1,4 +1,5 @@
 import io
+import fnmatch
 import os
 import shutil
 import threading
@@ -232,7 +233,26 @@ def _format_download_size(total_bytes: int) -> str:
     return f"{size_mb:.2f} MB"
 
 
-def _get_snapshot_download_status(repo_id: str, cache_dir: str, allow_patterns: list[str]) -> tuple[int, int]:
+def _get_snapshot_download_status(
+    repo_id: str,
+    cache_dir: str,
+    allow_patterns: list[str],
+    required_files: tuple[str, ...],
+) -> tuple[int, int]:
+    materialized_dir = _get_materialized_current_dir(repo_id, cache_dir)
+    is_valid, _reason = _validate_snapshot_dir(materialized_dir, required_files)
+    if is_valid:
+        cached_bytes = sum(
+            path.stat().st_size
+            for path in materialized_dir.rglob("*")
+            if path.is_file()
+            and any(
+                fnmatch.fnmatch(path.relative_to(materialized_dir).as_posix(), pattern)
+                for pattern in allow_patterns
+            )
+        )
+        return cached_bytes, cached_bytes
+
     files = snapshot_download(
         repo_id=repo_id,
         cache_dir=cache_dir,
@@ -395,6 +415,7 @@ class LocalNLLBTranslator:
             NLLB_MODEL_REPO,
             cache_dir_str,
             MODEL_ALLOW_PATTERNS,
+            MODEL_REQUIRED_FILES,
         )
         if on_status and model_total_bytes > model_cached_bytes:
             on_status(
@@ -430,6 +451,7 @@ class LocalNLLBTranslator:
             NLLB_TOKENIZER_REPO,
             cache_dir_str,
             TOKENIZER_ALLOW_PATTERNS,
+            TOKENIZER_REQUIRED_FILES,
         )
         if on_status and tokenizer_total_bytes > tokenizer_cached_bytes:
             on_status(

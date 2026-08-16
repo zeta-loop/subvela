@@ -30,4 +30,13 @@ ffmpeg.exe
 ffprobe.exe
 libmpv-2.dll
 
+# Design mockups and internal docs
+edit_view/
+PRODUCT.md
 
+# Tests
+tests/
+test_*.py
+
+# Temporary preview images
+assets/favicon_preview*.png

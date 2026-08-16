@@ -6,6 +6,16 @@ from core.subtitle_model import SubtitleEntry, WordEntry
 from core.config import get_api_key
 
 
+_TRANSCRIPTION_DOWNLOAD_EXPLANATION = (
+    "First-time setup: downloading the local transcription model. "
+    "It will be stored on this device for offline use."
+)
+_TRANSLATION_DOWNLOAD_EXPLANATION = (
+    "First-time setup: downloading the local translation model. "
+    "It will be stored on this device for offline use."
+)
+
+
 class TranscribePanel(ctk.CTkFrame):
     def __init__(self, parent, state, **kwargs):
         super().__init__(parent, fg_color="transparent", **kwargs)
@@ -17,6 +27,7 @@ class TranscribePanel(ctk.CTkFrame):
         self._loading_dots = 0
         self._loading_after_id = None
         self._translation_status_prefix = "Translating..."
+        self._translation_download_seen = False
 
         self.grid_columnconfigure(0, weight=1)
 
@@ -119,8 +130,17 @@ class TranscribePanel(ctk.CTkFrame):
             font=ctk.CTkFont(family=ff, size=FONTS["small"][1]),
             text_color=COLORS["text_primary"],
             anchor="w",
+            justify="left",
+            wraplength=620,
         )
         self.trans_download_label.grid(row=0, column=0, sticky="ew", pady=(0, SPACING["xs"]))
+        self.trans_download_frame.bind(
+            "<Configure>",
+            lambda event, label=self.trans_download_label: label.configure(
+                wraplength=max(280, event.width)
+            ),
+            add="+",
+        )
 
         self.trans_download_progress_row = ctk.CTkFrame(self.trans_download_frame, fg_color="transparent")
         self.trans_download_progress_row.grid(row=1, column=0, sticky="ew")
@@ -170,7 +190,7 @@ class TranscribePanel(ctk.CTkFrame):
 
         self.translate_note_label = ctk.CTkLabel(
             translate_section,
-            text="Local (Free) translation uses an NLLB model downloaded on first use. You can switch to Gemini, OpenAI, or Claude in Settings.",
+            text="Translate locally for free, or switch to Gemini, OpenAI, or Claude in Settings.",
             font=ctk.CTkFont(family=ff, size=FONTS["small"][1]),
             text_color=COLORS["text_muted"],
             anchor="w",
@@ -259,8 +279,17 @@ class TranscribePanel(ctk.CTkFrame):
             font=ctk.CTkFont(family=ff, size=FONTS["small"][1]),
             text_color=COLORS["text_primary"],
             anchor="w",
+            justify="left",
+            wraplength=760,
         )
         self.tl_download_label.grid(row=4, column=0, sticky="ew", padx=SPACING["lg"], pady=(0, SPACING["xs"]))
+        translate_section.bind(
+            "<Configure>",
+            lambda event, label=self.tl_download_label: label.configure(
+                wraplength=max(260, event.width - (SPACING["lg"] * 2))
+            ),
+            add="+",
+        )
 
         self.tl_status = ctk.CTkLabel(
             translate_section, text="",
@@ -358,8 +387,8 @@ class TranscribePanel(ctk.CTkFrame):
     def _start_model_download(self, model_size, selected_lang, use_word_timestamps):
         self._is_downloading_model = True
         self.transcribe_btn.configure(state="disabled", text="Transcribe")
-        self.trans_download_label.configure(text=f"Downloading Whisper {model_size} model...")
-        self.trans_status.configure(text="Preparing model download...", text_color=COLORS["text_muted"])
+        self.trans_download_label.configure(text=_TRANSCRIPTION_DOWNLOAD_EXPLANATION)
+        self.trans_status.configure(text="Checking download size...", text_color=COLORS["text_muted"])
         self._set_transcribe_action_mode("download")
 
         def on_progress(progress, downloaded_bytes, total_bytes):
@@ -415,11 +444,15 @@ class TranscribePanel(ctk.CTkFrame):
 
     def _update_model_download_progress(self, model_size, progress, downloaded_bytes, total_bytes):
         pct = int(progress * 100)
-        size_label = self._format_download_size(total_bytes)
-        self.trans_download_label.configure(text=f"Downloading Whisper {model_size} model ({size_label})...")
         self.trans_progress.set(progress)
         self.trans_pct_label.configure(text=f"{pct}%")
-        self.trans_status.configure(text=f"Downloading model... {pct}%", text_color=COLORS["text_muted"])
+        if total_bytes > 0:
+            downloaded_label = self._format_download_size(downloaded_bytes)
+            total_label = self._format_download_size(total_bytes)
+            status = f"Downloading Whisper {model_size}: {downloaded_label} of {total_label}"
+        else:
+            status = f"Downloading Whisper {model_size} model..."
+        self.trans_status.configure(text=status, text_color=COLORS["text_muted"])
 
     @staticmethod
     def _format_download_size(total_bytes):
@@ -529,6 +562,7 @@ class TranscribePanel(ctk.CTkFrame):
         self.tl_pct_label.configure(text="0%")
         self.tl_download_label.configure(text="")
         self._translation_status_prefix = "Preparing translation..."
+        self._translation_download_seen = False
         self.tl_status.configure(text=self._translation_status_prefix, text_color=COLORS["text_muted"])
         self._is_downloading_translation_model = self.state.translation_provider == "local_nllb"
         if not self._is_downloading_translation_model:
@@ -568,17 +602,33 @@ class TranscribePanel(ctk.CTkFrame):
         self.tl_status.configure(text=f"{self._translation_status_prefix} {pct}%", text_color=COLORS["text_muted"])
 
     def _update_translation_status(self, msg):
-        self._translation_status_prefix = msg
         if msg.startswith("Downloading local NLLB"):
-            self.tl_download_label.configure(text=msg)
+            self._translation_download_seen = True
+            self.tl_download_label.configure(text=_TRANSLATION_DOWNLOAD_EXPLANATION)
+            friendly_msg = msg.replace("local NLLB", "local translation")
+        elif self._translation_download_seen and msg.startswith("Preparing local NLLB tokenizer"):
+            friendly_msg = "Preparing the local translation tokenizer..."
+        elif msg.startswith("Loading local NLLB"):
+            self.tl_download_label.configure(text="")
+            friendly_msg = (
+                "Download complete. Loading the local translation model..."
+                if self._translation_download_seen
+                else "Loading the local translation model..."
+            )
+        elif msg.startswith("Preparing local NLLB"):
+            self.tl_download_label.configure(text="")
+            friendly_msg = "Preparing local translation..."
         else:
             self.tl_download_label.configure(text="")
+            friendly_msg = msg
+
+        self._translation_status_prefix = friendly_msg
 
         if msg.startswith("Translating batch") and self._is_downloading_translation_model:
             self._is_downloading_translation_model = False
             self._start_loading_animation(self.translate_btn, "Translating")
 
-        self.tl_status.configure(text=msg, text_color=COLORS["text_muted"])
+        self.tl_status.configure(text=friendly_msg, text_color=COLORS["text_muted"])
 
     def _on_translation_done(self, translations):
         for sub in self.state.subtitles:

@@ -7,9 +7,10 @@ from app.theme import COLORS, FONTS, SIDEBAR, STEPS, SPACING, RADIUS, IconRender
 
 
 class Sidebar(ctk.CTkFrame):
-    def __init__(self, parent, state, **kwargs):
+    def __init__(self, parent, state, on_feedback=None, **kwargs):
         super().__init__(parent, fg_color=COLORS["sidebar_bg"], corner_radius=0, **kwargs)
         self.state = state
+        self.on_feedback = on_feedback or (lambda: None)
         self.expanded = True
         self.target_width = SIDEBAR["expanded_width"]
         self.step_canvases = []
@@ -136,6 +137,20 @@ class Sidebar(ctk.CTkFrame):
         spacer.grid(row=3, column=0, sticky="nsew")
         self.grid_rowconfigure(3, weight=1)
 
+        # Feedback stays separate from the numbered production workflow.
+        self.feedback_btn = ctk.CTkButton(
+            self, text="☆  Send feedback",
+            font=ctk.CTkFont(family=ff, size=FONTS["sidebar_label"][1]),
+            fg_color="transparent",
+            hover_color=COLORS["sidebar_hover"],
+            text_color=COLORS["text_secondary"],
+            anchor="w", height=36,
+            corner_radius=RADIUS["md"],
+            cursor="hand2",
+            command=self.on_feedback,
+        )
+        self.feedback_btn.grid(row=4, column=0, sticky="ew", padx=SPACING["sm"], pady=(0, SPACING["xs"]))
+
         # Settings gear button
         self.settings_btn = ctk.CTkButton(
             self, text="⚙  Settings",
@@ -148,11 +163,11 @@ class Sidebar(ctk.CTkFrame):
             cursor="hand2",
             command=self._on_settings_click,
         )
-        self.settings_btn.grid(row=4, column=0, sticky="ew", padx=SPACING["sm"], pady=(0, SPACING["xs"]))
+        self.settings_btn.grid(row=5, column=0, sticky="ew", padx=SPACING["sm"], pady=(0, SPACING["xs"]))
 
         # Theme toggle at bottom
         self.theme_frame = ctk.CTkFrame(self, fg_color="transparent", height=48)
-        self.theme_frame.grid(row=5, column=0, sticky="ew", padx=SPACING["sm"], pady=SPACING["md"])
+        self.theme_frame.grid(row=6, column=0, sticky="ew", padx=SPACING["sm"], pady=SPACING["md"])
         self.theme_frame.grid_columnconfigure(1, weight=1)
 
         # Pillow sun/moon icon
@@ -338,11 +353,30 @@ class Sidebar(ctk.CTkFrame):
                 self.theme_switch.grid()
                 self.separator.grid()
                 self.settings_btn.configure(text="⚙  Settings")
+                self.feedback_btn.configure(text="☆  Send feedback")
             else:
                 self.brand_inner.grid_remove()
                 self.theme_switch.grid_remove()
                 self.separator.grid_remove()
                 self.settings_btn.configure(text="⚙")
+                self.feedback_btn.configure(text="☆")
+
+    def _toggle_theme(self):
+        mode = "Dark" if self.theme_switch.get() else "Light"
+        ctk.set_appearance_mode(mode)
+        is_dark = mode == "Dark"
+        self.theme_icon.configure(image=self._theme_icon_moon if is_dark else self._theme_icon_sun)
+        self.theme_switch.configure(text=mode)
+        # Refresh indicators after theme change
+        self.after(50, self._update_all_indicators)
+        # Notify listeners (app.py uses this to update PanedWindow)
+        self.state.notify("theme")
+
+    def _resolve_color(self, color_tuple) -> str:
+        if isinstance(color_tuple, tuple):
+            is_dark = ctk.get_appearance_mode().lower() == "dark"
+            return color_tuple[1] if is_dark else color_tuple[0]
+        return color_tuple
 
     def _toggle_theme(self):
         mode = "Dark" if self.theme_switch.get() else "Light"
@@ -362,29 +396,22 @@ class Sidebar(ctk.CTkFrame):
         return color_tuple
 
     def _build_brand_logo(self):
+        from core.paths import get_asset_path
+
         target_size = 32
-        render_size = 96
-        scale = render_size / 400.0
-        image = Image.new("RGBA", (render_size, render_size), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(image, "RGBA")
+        try:
+            ico_path = get_asset_path("favicon.ico")
+            image = Image.open(ico_path)
+            # Pick the largest available size from the ICO
+            image = image.convert("RGBA")
+            # Make all pixels fully opaque (keep RGB, force alpha to 255)
+            r, g, b, a = image.split()
+            image = Image.merge("RGBA", (r, g, b, a.point(lambda p: 255 if p > 0 else 0)))
+            logo_image = image.resize((target_size, target_size), Image.LANCZOS)
+        except Exception:
+            # Fallback: draw a simple blue circle if favicon can't be loaded
+            logo_image = Image.new("RGBA", (target_size, target_size), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(logo_image, "RGBA")
+            draw.ellipse((2, 2, target_size - 2, target_size - 2), fill=(59, 130, 246, 255))
 
-        def point(x: float, y: float) -> tuple[int, int]:
-            return (round(x * scale), round(y * scale))
-
-        draw.polygon(
-            [point(170, 108), point(170, 212), point(258, 160)],
-            fill=(96, 165, 250, round(255 * 0.4)),
-        )
-        draw.rounded_rectangle(
-            (point(112, 238), point(288, 248)),
-            radius=round(5 * scale),
-            fill=(96, 165, 250, round(255 * 0.8)),
-        )
-        draw.rounded_rectangle(
-            (point(140, 262), point(260, 270)),
-            radius=round(4 * scale),
-            fill=(59, 130, 246, round(255 * 0.4)),
-        )
-
-        logo_image = image.resize((target_size, target_size), Image.LANCZOS)
         return ctk.CTkImage(light_image=logo_image, dark_image=logo_image, size=(target_size, target_size))

@@ -7,12 +7,31 @@ Output: dist/SubVela/SubVela.exe
 
 import os
 import sys
+import json
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 block_cipher = None
 
 # ── Paths ────────────────────────────────────────────────────────────
 ROOT = SPECPATH
+
+# Build-only metadata. Release configuration comes from the packaging
+# environment, while source and community builds remain non-promotional.
+build_metadata_dir = os.path.join(ROOT, "build", "packaging")
+os.makedirs(build_metadata_dir, exist_ok=True)
+build_metadata_path = os.path.join(build_metadata_dir, "build_info.json")
+with open(build_metadata_path, "w", encoding="utf-8") as build_metadata_file:
+    json.dump(
+        {
+            "channel": os.getenv("SUBVELA_BUILD_CHANNEL", "development"),
+            "version": os.getenv("SUBVELA_APP_VERSION", "development"),
+            "feedback_endpoint": os.getenv(
+                "SUBVELA_FEEDBACK_ENDPOINT",
+                "https://formspree.io/f/mpqypgzw",
+            ),
+        },
+        build_metadata_file,
+    )
 
 # ── Hidden imports ───────────────────────────────────────────────────
 hiddenimports = [
@@ -66,6 +85,7 @@ datas = [
     (os.path.join(ROOT, "assets", "presets.json"), "assets"),
     (os.path.join(ROOT, "assets", "user_presets.json"), "assets"),
     (os.path.join(ROOT, "assets", "config.json"), "assets"),
+    (build_metadata_path, "assets"),
 ]
 
 # ── Binaries ─────────────────────────────────────────────────────────

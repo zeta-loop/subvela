@@ -1,8 +1,20 @@
 import customtkinter as ctk
 import tkinter as tk
+import webbrowser
 from app.theme import COLORS, SPACING, RADIUS, SIDEBAR
 from app.state import AppState
+from core.build_info import automatic_feedback_enabled, load_build_info
 from core.config import load_config
+from core.feedback import (
+    FEEDBACK_PAGE_URL,
+    defer_automatic_prompt,
+    disable_automatic_prompts,
+    mark_feedback_submitted,
+    mark_prompted,
+    record_app_open,
+    record_output_completion,
+)
+from core.layout import native_pane_extent
 from core.paths import get_asset_path
 from ui.sidebar import Sidebar
 
@@ -26,6 +38,11 @@ class SubtitleGeneratorApp(ctk.CTk):
         self.app_state.translation_provider = config.get("translation_provider", self.app_state.translation_provider)
         self.app_state.whisper_model = config.get("whisper_model", self.app_state.whisper_model)
         self.app_state.add_listener(self._on_state_change)
+        self.build_info = load_build_info()
+        self._automatic_feedback_enabled = automatic_feedback_enabled(self.build_info)
+        self._feedback_dialog = None
+        if self._automatic_feedback_enabled:
+            record_app_open()
 
         # Root grid: sidebar | main content
         self.grid_columnconfigure(0, weight=0)  # sidebar
@@ -35,7 +52,7 @@ class SubtitleGeneratorApp(ctk.CTk):
         self.configure(fg_color=COLORS["bg_primary"])
 
         # Sidebar
-        self.sidebar = Sidebar(self, self.app_state)
+        self.sidebar = Sidebar(self, self.app_state, on_feedback=self._open_feedback)
         self.sidebar.grid(row=0, column=0, sticky="ns")
         self.sidebar.configure(width=SIDEBAR["expanded_width"])
         self.sidebar.grid_propagate(False)
@@ -227,7 +244,11 @@ class SubtitleGeneratorApp(ctk.CTk):
     def _create_export_panel(self):
         from ui.panels.export_panel import ExportPanel
 
-        return ExportPanel(self.control_scroll, self.app_state)
+        return ExportPanel(
+            self.control_scroll,
+            self.app_state,
+            on_output_completed=self._on_output_completed,
+        )
 
     def _create_settings_panel(self):
         from ui.panels.settings_panel import SettingsPanel
@@ -250,9 +271,39 @@ class SubtitleGeneratorApp(ctk.CTk):
 
     def _set_initial_sashes(self):
         try:
-            w = max(1, self.main_frame.winfo_width())
-            h = max(1, self.main_frame.winfo_height())
+            scaling = self.main_frame._get_widget_scaling()
+            w = native_pane_extent(self.main_frame.winfo_width(), scaling)
+            h = native_pane_extent(self.main_frame.winfo_height(), scaling)
             self.top_pane.sash_place(0, int(w * 0.62), 0)
             self.vertical_pane.sash_place(0, 0, int(h * 0.62))
         except tk.TclError:
             pass
+
+    def _on_output_completed(self, output_type: str):
+        if not self._automatic_feedback_enabled:
+            return
+        prompt_due = record_output_completion(output_type)
+        if not prompt_due:
+            return
+        mark_prompted(output_type)
+        self.after(700, lambda: self._open_feedback(trigger=output_type))
+
+    def _open_feedback(self, trigger: str = "manual"):
+        if self._feedback_dialog is not None and self._feedback_dialog.winfo_exists():
+            self._feedback_dialog.focus_force()
+            return
+
+        if not self.build_info.feedback_endpoint:
+            webbrowser.open(FEEDBACK_PAGE_URL)
+            return
+
+        from ui.feedback_dialog import FeedbackDialog
+
+        self._feedback_dialog = FeedbackDialog(
+            self,
+            build_info=self.build_info,
+            trigger=trigger,
+            on_submitted=mark_feedback_submitted,
+            on_later=defer_automatic_prompt,
+            on_disable=disable_automatic_prompts,
+        )

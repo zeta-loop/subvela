@@ -1,5 +1,6 @@
 from core.subtitle_model import SubtitleStyle
 from core.font_catalog import resolve_font_family_name
+from export.text_content import get_entry_texts
 
 
 def hex_to_ass_color(hex_color: str, opacity: float = 1.0) -> str:
@@ -77,7 +78,10 @@ def write_ass(entries, output_path: str, primary_style: SubtitleStyle,
               secondary_style: SubtitleStyle | None = None, bilingual: bool = False,
               karaoke_mode: str = "off", animation_style: str = "none",
               transition_duration: float = 0.30,
-              translation_animation_style: str = "none"):
+              translation_animation_style: str = "none",
+              text_mode: str | None = None):
+    mode = text_mode or ("bilingual" if bilingual else "original")
+    bilingual = mode == "bilingual" and bilingual
     lines = [
         "[Script Info]",
         "Title: Generated Subtitles",
@@ -123,6 +127,10 @@ def write_ass(entries, output_path: str, primary_style: SubtitleStyle,
         return rf"\pos(960,{adjusted_y})"
 
     for entry in entries:
+        selected_texts = get_entry_texts(entry, mode)
+        if not selected_texts:
+            continue
+        primary_text = selected_texts[0]
         start = format_ass_time(entry.start)
         end = format_ass_time(entry.end)
         anim = dict(default_anim)
@@ -130,7 +138,7 @@ def write_ass(entries, output_path: str, primary_style: SubtitleStyle,
             anim.update(entry.animation_override.to_dict())
 
         style_name = "Primary"
-        text = entry.original_text.replace("\n", "\\N")
+        text = primary_text.replace("\n", "\\N")
         entry_duration_ms = int(float(anim.get("transition_duration", transition_duration)) * 1000)
         anim_tag = _entry_anim_tag(anim.get("animation_style", animation_style), primary_style.position, entry_duration_ms)
         trans_anim_tag = _entry_anim_tag(
@@ -141,7 +149,7 @@ def write_ass(entries, output_path: str, primary_style: SubtitleStyle,
 
         # Typewriter: emit one sequential line per word
         if anim.get("animation_style", animation_style) == "typewriter" and anim.get("karaoke_mode", karaoke_mode) == "off":
-            words = entry.original_text.split()
+            words = primary_text.split()
             if len(words) > 1:
                 dur = entry.end - entry.start
                 step = dur / len(words)

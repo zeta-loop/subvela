@@ -46,6 +46,7 @@ class _BurnRenderState:
     primary_style: object
     secondary_style: object
     bilingual: bool
+    subtitle_display_mode: str
     position_swapped: bool
     karaoke_mode: str
     animation_style: str
@@ -152,9 +153,9 @@ def check_ffmpeg() -> bool:
 def burn_subtitles(state, output_path: str,
                    quality_preset: str = "Balanced",
                    video_encoder: str = "None (CPU)",
-                   include_translations: bool = True,
+                   subtitle_display_mode: str | None = None,
                    on_progress=None, on_complete=None, on_error=None):
-    snapshot = _snapshot_state(state, include_translations)
+    snapshot = _snapshot_state(state, subtitle_display_mode)
     thread = threading.Thread(
         target=_burn_worker,
         args=(snapshot, output_path, quality_preset, video_encoder, on_progress, on_complete, on_error),
@@ -164,14 +165,18 @@ def burn_subtitles(state, output_path: str,
     return thread
 
 
-def _snapshot_state(state, include_translations: bool) -> _BurnRenderState:
+def _snapshot_state(state, subtitle_display_mode: str | None) -> _BurnRenderState:
+    display_mode = subtitle_display_mode or getattr(state, "subtitle_display_mode", "bilingual")
+    if display_mode not in {"original", "bilingual", "translated"}:
+        display_mode = "bilingual"
     return _BurnRenderState(
         video_path=state.video_path,
         video_info=copy.deepcopy(state.video_info),
         subtitles=copy.deepcopy(state.subtitles),
         primary_style=copy.deepcopy(state.primary_style),
         secondary_style=copy.deepcopy(state.secondary_style),
-        bilingual=bool(state.bilingual and include_translations),
+        bilingual=bool(state.bilingual and display_mode == "bilingual"),
+        subtitle_display_mode=display_mode,
         position_swapped=bool(getattr(state, "position_swapped", False)),
         karaoke_mode=getattr(state, "karaoke_mode", "off"),
         animation_style=getattr(state, "animation_style", "none"),

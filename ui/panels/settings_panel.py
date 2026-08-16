@@ -159,7 +159,7 @@ class SettingsPanel(ctk.CTkFrame):
 
         self.translation_note_label = ctk.CTkLabel(
             card,
-            text="Local (Free) translation uses a cached NLLB model downloaded on first use. Cloud translation uses your own API key for Gemini, OpenAI, or Claude.",
+            text="Translate locally for free, or use your own API key with Gemini, OpenAI, or Claude.",
             font=ctk.CTkFont(family=ff, size=FONTS["small"][1]),
             text_color=COLORS["text_muted"],
             anchor="w",
@@ -333,7 +333,7 @@ class SettingsPanel(ctk.CTkFrame):
         if provider == "local_nllb":
             self.translation_api_row.grid_remove()
             self.translation_help_label.configure(
-                text="Local translation downloads the NLLB model on first use and reuses it from the local cache after that."
+                text="Local translation runs on this device and does not require an API key."
             )
             return
 

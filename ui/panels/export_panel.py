@@ -5,13 +5,15 @@ from tkinter import filedialog
 from app.theme import COLORS, FONTS, SPACING, RADIUS, IconRenderer, get_font_family
 from export.srt_writer import write_srt
 from export.ass_writer import write_ass
+from export.txt_writer import write_txt
 from export.ffmpeg_burner import burn_subtitles, check_encoder_available, QUALITY_PRESETS, ENCODER_PRESETS
 
 
 class ExportPanel(ctk.CTkFrame):
-    def __init__(self, parent, state, **kwargs):
+    def __init__(self, parent, state, on_output_completed=None, **kwargs):
         super().__init__(parent, fg_color="transparent", **kwargs)
         self.state = state
+        self.on_output_completed = on_output_completed or (lambda _output_type: None)
         self._encoder_check_token = 0
         self._encoder_available = True
 
@@ -58,7 +60,16 @@ class ExportPanel(ctk.CTkFrame):
             text_color=COLORS["text_primary"],
             fg_color=COLORS["accent"], hover_color=COLORS["accent_hover"],
             checkmark_color=COLORS["button_text"],
-        ).grid(row=0, column=1)
+        ).grid(row=0, column=1, padx=(0, SPACING["xl"]))
+
+        self.txt_var = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            fmt_frame, text="TXT (text only)", variable=self.txt_var,
+            font=ctk.CTkFont(family=ff, size=FONTS["body"][1]),
+            text_color=COLORS["text_primary"],
+            fg_color=COLORS["accent"], hover_color=COLORS["accent_hover"],
+            checkmark_color=COLORS["button_text"],
+        ).grid(row=0, column=2)
 
         self.ass_note_label = ctk.CTkLabel(
             sub_section,
@@ -74,16 +85,36 @@ class ExportPanel(ctk.CTkFrame):
             add="+",
         )
 
-        # Bilingual option
-        self.bilingual_export_var = ctk.BooleanVar(value=True)
-        self.bilingual_check = ctk.CTkCheckBox(
-            sub_section, text="Include translations (bilingual)", variable=self.bilingual_export_var,
-            font=ctk.CTkFont(family=ff, size=FONTS["small"][1]),
+        content_frame = ctk.CTkFrame(sub_section, fg_color="transparent")
+        content_frame.grid(row=3, column=0, sticky="ew", padx=SPACING["lg"], pady=(0, SPACING["sm"]))
+        content_frame.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(
+            content_frame,
+            text="Subtitle content",
+            font=ctk.CTkFont(family=ff, size=FONTS["small_bold"][1], weight="bold"),
             text_color=COLORS["text_secondary"],
-            fg_color=COLORS["accent"], hover_color=COLORS["accent_hover"],
-            checkmark_color=COLORS["button_text"],
+        ).grid(row=0, column=0, padx=(0, SPACING["md"]))
+
+        self._content_mode_map = {
+            "Original": "original",
+            "Bilingual": "bilingual",
+            "Translation only": "translated",
+        }
+        initial_mode = getattr(state, "subtitle_display_mode", "bilingual")
+        initial_label = next(
+            (label for label, mode in self._content_mode_map.items() if mode == initial_mode),
+            "Bilingual",
         )
-        self.bilingual_check.grid(row=3, column=0, sticky="w", padx=SPACING["lg"], pady=(0, SPACING["sm"]))
+        self.content_mode_var = ctk.StringVar(value=initial_label)
+        self.content_mode_btn = ctk.CTkSegmentedButton(
+            content_frame,
+            values=list(self._content_mode_map),
+            variable=self.content_mode_var,
+            font=ctk.CTkFont(family=ff, size=FONTS["small"][1]),
+            selected_color=COLORS["accent"],
+            selected_hover_color=COLORS["accent_hover"],
+        )
+        self.content_mode_btn.grid(row=0, column=1, sticky="ew")
 
         # Export button with download icon
         btn_frame = ctk.CTkFrame(sub_section, fg_color="transparent")
@@ -261,34 +292,48 @@ class ExportPanel(ctk.CTkFrame):
             return
 
         base_name = os.path.splitext(self.state.video_info.get("filename", "subtitles"))[0]
-        bilingual = self.state.bilingual and self.bilingual_export_var.get()
+        text_mode = self._content_mode_map.get(self.content_mode_var.get(), "bilingual")
+        bilingual = self.state.bilingual and text_mode == "bilingual"
         karaoke_mode = getattr(self.state, 'karaoke_mode', 'off')
         exported = []
 
         if self.srt_var.get():
             srt_path = os.path.join(out_dir, f"{base_name}.srt")
-            write_srt(self.state.subtitles, srt_path, bilingual=bilingual)
+            write_srt(self.state.subtitles, srt_path, text_mode=text_mode)
             exported.append("SRT")
 
         if self.ass_var.get():
             ass_path = os.path.join(out_dir, f"{base_name}.ass")
             write_ass(
                 self.state.subtitles, ass_path,
-                primary_style=self.state.primary_style,
+                primary_style=(
+                    self.state.secondary_style if text_mode == "translated" else self.state.primary_style
+                ),
                 secondary_style=self.state.secondary_style if bilingual else None,
                 bilingual=bilingual,
-                karaoke_mode=karaoke_mode,
-                animation_style=getattr(self.state, 'animation_style', 'none'),
+                karaoke_mode="off" if text_mode == "translated" else karaoke_mode,
+                animation_style=(
+                    getattr(self.state, 'translation_animation_style', 'none')
+                    if text_mode == "translated"
+                    else getattr(self.state, 'animation_style', 'none')
+                ),
                 transition_duration=getattr(self.state, 'transition_duration', 0.30),
                 translation_animation_style=getattr(self.state, 'translation_animation_style', 'none'),
+                text_mode=text_mode,
             )
             exported.append("ASS")
+
+        if self.txt_var.get():
+            txt_path = os.path.join(out_dir, f"{base_name}.txt")
+            write_txt(self.state.subtitles, txt_path, text_mode=text_mode)
+            exported.append("TXT")
 
         if exported:
             self.export_status.configure(
                 text=f"Exported: {', '.join(exported)} to {out_dir}",
                 text_color=COLORS["success"],
             )
+            self.on_output_completed("subtitle_export")
         else:
             self.export_status.configure(text="No formats selected.", text_color=COLORS["warning"])
 
@@ -332,7 +377,10 @@ class ExportPanel(ctk.CTkFrame):
             self.state, output_path,
             quality_preset=self.quality_var.get(),
             video_encoder=self.encoder_var.get(),
-            include_translations=self.bilingual_export_var.get(),
+            subtitle_display_mode=self._content_mode_map.get(
+                self.content_mode_var.get(),
+                "bilingual",
+            ),
             on_progress=on_progress,
             on_complete=on_complete,
             on_error=on_error,
@@ -354,6 +402,7 @@ class ExportPanel(ctk.CTkFrame):
             text=f"Done! Saved to {os.path.basename(path)}",
             text_color=COLORS["success"],
         )
+        self.on_output_completed("video_burn")
 
     def _on_burn_error(self, msg):
         self.state.is_burning = False

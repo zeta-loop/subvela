@@ -11,7 +11,7 @@ Bundled files:
 - ffprobe.exe
 
 Observed bundled version:
-- ffmpeg version 8.0.1-full_build-www.gyan.dev
+- ffmpeg version 9.0.1-full_build-www.gyan.dev
 
 Observed build characteristics:
 - The bundled binary reports a "full_build" from www.gyan.dev.
@@ -21,7 +21,7 @@ Observed build characteristics:
 Upstream references used for this notice:
 - FFmpeg legal page: https://ffmpeg.org/legal.html
 - Gyan Windows builds page: https://www.gyan.dev/ffmpeg/builds/
-- Release source reference for FFmpeg 8.0.1: https://github.com/FFmpeg/FFmpeg/commit/894da5ca7d
+- Release source reference for FFmpeg 9.0.1: https://github.com/FFmpeg/FFmpeg/commit/501bb49457
 
 Distribution notes:
 - Include this notice file with the installer and installed application.
@@ -36,20 +36,20 @@ Bundled file:
 
 Observed bundled version metadata:
 - Product name: mpv
-- File version: v0.41.0-252-gc401ef9c3
+- File version: git-7b8915bc1d (Shinchiro 20260814 build)
 
 Upstream references used for this notice:
 - mpv copyright summary: https://raw.githubusercontent.com/mpv-player/mpv/master/Copyright
-- mpv source snapshot indicated by bundled version string: https://github.com/mpv-player/mpv/commit/c401ef9c3
-- Windows binary release matching the bundled version string: https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20260304
+- mpv source snapshot indicated by bundled version string: https://github.com/mpv-player/mpv/commit/7b8915bc1d
+- Windows binary release matching the bundled version string: https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20260814
 
 License note:
 - mpv upstream states that the mpv program is GPLv2+ by default.
 - Upstream also states that libmpv can be built under LGPLv2.1+ when built without GPL-only files.
-- The bundled version string matches the Shinchiro Windows release tag 20260304, but the exact binary package variant and build options used for the checked-in dll should still be recorded alongside the binary if you keep redistributing it.
+- The bundled version string matches the Shinchiro Windows release tag 20260814, but the exact binary package variant and build options used for the checked-in dll should still be recorded alongside the binary if you keep redistributing it.
 
 Distribution notes:
-- Record that the current binary came from the Shinchiro mpv-winbuild-cmake 20260304 release and keep the exact package filename with the project release notes.
+- Record that the current binary came from the Shinchiro mpv-winbuild-cmake 20260814 release (mpv-dev-x86_64-20260814-git-7b8915bc1d.7z) and keep the exact package filename with the project release notes.
 - If you replace libmpv-2.dll with a tracked upstream build, update this notice with the exact download/source URL and the license that applies to that binary.
 
 3. NLLB Translation Model and Tokenizer
