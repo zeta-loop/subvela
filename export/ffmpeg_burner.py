@@ -258,7 +258,7 @@ def _probe_hardware_encoder(label: str, codec: str) -> tuple[bool, str]:
     cmd = [
         get_ffmpeg(), "-v", "error",
         "-f", "lavfi",
-        "-i", "color=c=black:s=128x128:d=0.1:r=1",
+        "-i", "color=c=black:s=160x160:d=0.1:r=1",
         "-frames:v", "1",
         "-an",
         "-c:v", codec,
@@ -502,6 +502,8 @@ def _run_ffmpeg_command(cmd: list[str], duration: float, on_progress):
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            encoding="utf-8",
+            errors="replace",
             universal_newlines=True,
             bufsize=1,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
